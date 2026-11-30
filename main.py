@@ -2,20 +2,41 @@ import os
 import streamlit as st
 import tempfile
 import cohere
-from dotenv import load_dotenv
-from langchain_community.vectorstores import Pinecone as PineconeVectorStore
+from operator import itemgetter
 from pinecone import Pinecone, ServerlessSpec
+from langchain_pinecone import PineconeVectorStore
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_groq import ChatGroq
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.chains.combine_documents import create_stuff_documents_chain
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.prompts import ChatPromptTemplate
-from langchain.chains import create_retrieval_chain
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnablePassthrough
 from langchain_community.document_loaders import PyPDFLoader
-from langchain.retrievers import ContextualCompressionRetriever
 from langchain_cohere import CohereRerank
 
-# load_dotenv()
+
+def format_docs(docs):
+    return "\n\n".join(doc.page_content for doc in docs)
+
+
+def build_rag_chain(base_retriever, reranker, llm, prompt):
+    """{"input": question} -> {"input", "context": [Document], "answer": str}"""
+
+    def retrieve_and_rerank(question):
+        docs = base_retriever.invoke(question)
+        return list(reranker.compress_documents(docs, question)) if docs else []
+
+    answer_chain = (
+        RunnablePassthrough.assign(context=lambda x: format_docs(x["context"]))
+        | prompt
+        | llm
+        | StrOutputParser()
+    )
+    return RunnableParallel(
+        input=itemgetter("input"),
+        context=itemgetter("input") | RunnableLambda(retrieve_and_rerank),
+    ).assign(answer=answer_chain)
+
 
 # Pinecone configuration
 PINECONE_INDEX_NAME = "rag-reranker"
@@ -68,7 +89,7 @@ try:
     model_name="sentence-transformers/all-MiniLM-L6-v2",
     model_kwargs = {'device': 'cpu'}
     )
-    cohere_client = cohere.Client(api_key=cohere_api_key)
+    cohere_client = cohere.ClientV2(api_key=cohere_api_key)  # CohereRerank requires ClientV2
     pinecone_client = Pinecone(api_key=pinecone_api_key)
 except Exception as e:
     st.error(f"Failed to initialize clients: {str(e)}")
@@ -138,13 +159,8 @@ if uploaded_file is not None:
                     model="rerank-english-v3.0",
                     top_n=3
                 )
-                compression_retriever = ContextualCompressionRetriever(
-                    base_compressor=reranker,
-                    base_retriever=base_retriever
-                )
-
-                # RAG Chain - 
-                prompt = ChatPromptTemplate.from_template("""
+                # RAG Chain -
+                qa_prompt = ChatPromptTemplate.from_template("""
                 Answer the user's question based only on the following context.
                 <context>
                 {context}
@@ -153,8 +169,7 @@ if uploaded_file is not None:
                 Question: {input}
                 """)
 
-                document_chain = create_stuff_documents_chain(llm, prompt)
-                retrieval_chain = create_retrieval_chain(compression_retriever, document_chain)
+                retrieval_chain = build_rag_chain(base_retriever, reranker, llm, qa_prompt)
 
                 #Store in session state
                 st.session_state.vector_store = vector_store
