@@ -116,13 +116,22 @@ if "index_name" not in st.session_state:
 LLM_MODEL = get_secret("OPENROUTER_MODEL") or DEFAULT_LLM_MODEL
 EMBED_MODEL = get_secret("OPENROUTER_EMBED_MODEL") or DEFAULT_EMBED_MODEL
 
-# Get API keys: Streamlit secrets / environment first, sidebar input as fallback
+# Get API keys: the app's own keys (Streamlit secrets / environment) are used by default;
+# visitors may optionally enter their own keys in the sidebar, which then take priority.
+HELP_OPT = "Optional: use your own key. Leave empty to use the app's built-in key."
 
 st.sidebar.header("API Configuration")
 
 
 def key_input(name, label):
-    return get_secret(name) or st.sidebar.text_input(label, type="password")
+    """The app's own key (secrets / env) is the default; a key typed in the sidebar overrides it."""
+    default = get_secret(name)
+    typed = st.sidebar.text_input(
+        f"{label} (optional)" if default else label,
+        type="password",
+        help=HELP_OPT if default else None,
+    ).strip()
+    return typed or default
 
 
 openrouter_api_key = key_input("OPENROUTER_API_KEY", "OpenRouter API Key")
