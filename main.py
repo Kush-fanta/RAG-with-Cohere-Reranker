@@ -33,6 +33,28 @@ def get_secret(name):
     return value or os.getenv(name)
 
 
+def describe_api_error(exc: Exception) -> str | None:
+    """Plain-language message for common OpenRouter/API failures, or None if it's something else.
+
+    Also checks the exception's direct cause/context, in case the API error was wrapped (e.g. by LangGraph).
+    """
+    for err in (exc, exc.__cause__, exc.__context__):
+        if err is None:
+            continue
+        status = getattr(err, "status_code", None) or getattr(getattr(err, "response", None), "status_code", None)
+        name = type(err).__name__
+        if status == 429 or "RateLimit" in name:
+            return ("The AI service is busy right now: the shared free quota has been used up. "
+                    "Please try again in a few minutes, or paste your own OpenRouter API key in the sidebar.")
+        if status in (401, 403) or "Authentication" in name or "PermissionDenied" in name:
+            return "The OpenRouter API key was rejected. Check the key in the sidebar or the app's secrets."
+        if status == 402 or "InsufficientCredits" in name:
+            return "The OpenRouter account is out of credits for this model. Try again later or use your own key."
+        if status in (502, 503) or "APIConnection" in name or "APITimeout" in name or "InternalServer" in name:
+            return "The AI service didn't respond. Please try again in a moment."
+    return None
+
+
 @st.cache_resource
 def get_llm(api_key, model):
     return ChatOpenAI(model=model, api_key=api_key, base_url=OPENROUTER_BASE_URL, temperature=0.7)
@@ -233,7 +255,11 @@ if uploaded_file is not None:
                 st.success(f"Successfully processed {len(docs)} document chunks!")
 
             except Exception as e:
-                st.error(f"Error processing document: {str(e)}")
+                api_msg = describe_api_error(e)
+                if api_msg:
+                    st.warning(api_msg)
+                else:
+                    st.error(f"Error processing document: {str(e)}")
 
 #Chat Interface
 st.header("Chat about the Document")
@@ -268,7 +294,11 @@ if st.session_state.retrieval_chain is not None:
                     st.session_state.messages.append({"role": "assistant", "content": answer})
 
                 except Exception as e:
-                    st.error(f"Error generating answer: {str(e)}")
+                    api_msg = describe_api_error(e)
+                    if api_msg:
+                        st.warning(api_msg)
+                    else:
+                        st.error(f"Error generating answer: {str(e)}")
 
 else:
     st.info("Please upload a PDF and create the vector embeddings to start chatting.")
